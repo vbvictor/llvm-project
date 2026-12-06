@@ -98,3 +98,6 @@ an explicit exception specification. It can be set to the following values:
 
 Default value is `None`.
 ```
+
+{doc}`cert-err51-cpp <../cert/err51-cpp>` is an alias of this check that only
+checks the `main()` function.

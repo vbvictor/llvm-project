@@ -182,6 +182,10 @@ infrastructure are described first, followed by tool-specific sections.
 
 #### New check aliases
 
+- New alias {doc}`cert-err51-cpp <clang-tidy/checks/cert/err51-cpp>` to
+  {doc}`bugprone-exception-escape
+  <clang-tidy/checks/bugprone/exception-escape>`.
+
 #### Changes in existing checks
 
 - Improved {doc}`bugprone-argument-comment

@@ -476,6 +476,7 @@ readability/*
 | {doc}`cert-err09-cpp <cert/err09-cpp>` | {doc}`misc-throw-by-value-catch-by-reference <misc/throw-by-value-catch-by-reference>` |  |
 | {doc}`cert-err33-c <cert/err33-c>` | {doc}`bugprone-unused-return-value <bugprone/unused-return-value>` |  |
 | {doc}`cert-err34-c <cert/err34-c>` | {doc}`bugprone-unchecked-string-to-number-conversion <bugprone/unchecked-string-to-number-conversion>` |  |
+| {doc}`cert-err51-cpp <cert/err51-cpp>` | {doc}`bugprone-exception-escape <bugprone/exception-escape>` |  |
 | {doc}`cert-err52-cpp <cert/err52-cpp>` | {doc}`modernize-avoid-setjmp-longjmp <modernize/avoid-setjmp-longjmp>` |  |
 | {doc}`cert-err58-cpp <cert/err58-cpp>` | {doc}`bugprone-throwing-static-initialization <bugprone/throwing-static-initialization>` |  |
 | {doc}`cert-err60-cpp <cert/err60-cpp>` | {doc}`bugprone-exception-copy-constructor-throws <bugprone/exception-copy-constructor-throws>` |  |

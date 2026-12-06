@@ -14,6 +14,7 @@
 #include "../bugprone/CopyConstructorMutatesArgumentCheck.h"
 #include "../bugprone/DefaultOperatorNewOnOveralignedTypeCheck.h"
 #include "../bugprone/ExceptionCopyConstructorThrowsCheck.h"
+#include "../bugprone/ExceptionEscapeCheck.h"
 #include "../bugprone/FloatLoopCounterCheck.h"
 #include "../bugprone/PointerArithmeticOnPolymorphicObjectCheck.h"
 #include "../bugprone/RandomGeneratorSeedCheck.h"
@@ -256,6 +257,8 @@ public:
     // ERR
     CheckFactories.registerCheck<misc::ThrowByValueCatchByReferenceCheck>(
         "cert-err09-cpp");
+    CheckFactories.registerCheck<bugprone::ExceptionEscapeCheck>(
+        "cert-err51-cpp");
     CheckFactories.registerCheck<modernize::AvoidSetjmpLongjmpCheck>(
         "cert-err52-cpp");
     CheckFactories.registerCheck<bugprone::ThrowingStaticInitializationCheck>(
@@ -355,6 +358,10 @@ public:
     Opts["cert-err33-c.CheckedFunctions"] = CertErr33CCheckedFunctions;
     Opts["cert-err33-c.CheckedReturnTypes"] = "";
     Opts["cert-err33-c.AllowCastToVoid"] = "true";
+    Opts["cert-err51-cpp.CheckDestructors"] = "false";
+    Opts["cert-err51-cpp.CheckMoveMemberFunctions"] = "false";
+    Opts["cert-err51-cpp.CheckNothrowFunctions"] = "false";
+    Opts["cert-err51-cpp.CheckedSwapFunctions"] = "";
     Opts["cert-oop54-cpp.WarnOnlyIfThisHasSuspiciousField"] = "false";
     Opts["cert-str34-c.DiagnoseSignedUnsignedCharComparisons"] = "false";
     return Options;
