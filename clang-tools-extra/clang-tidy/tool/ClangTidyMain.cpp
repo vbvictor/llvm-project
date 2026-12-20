@@ -196,6 +196,8 @@ Apply suggested fixes even if compilation
 errors were found. If compiler errors have
 attached fix-its, clang-tidy will apply them as
 well.
+Specifying this flag will implicitly enable the
+'--allow-compilation-errors' flag.
 )"),
                                cl::init(false), cl::cat(ClangTidyCategory));
 
@@ -207,6 +209,18 @@ Specifying this flag will implicitly enable the
 '--fix' flag.
 )"),
                               cl::init(false), cl::cat(ClangTidyCategory));
+
+static cl::opt<bool> AllowCompilationErrors("allow-compilation-errors", desc(R"(
+Run checks even if compilation errors were
+found in the source file. Running checks on
+code with compilation errors may result in
+incorrect diagnostics or crashes.
+Does not apply to 'clang-analyzer-*' checks,
+which the static analyzer skips on its own.
+This flag is implied by '--fix-errors'.
+)"),
+                                            cl::init(false),
+                                            cl::cat(ClangTidyCategory));
 
 static cl::opt<std::string> FormatStyle("format-style", desc(R"(
 Style for formatting code around applied fixes:
@@ -395,9 +409,14 @@ static void printStats(const ClangTidyStats &Stats) {
       llvm::errs() << Separator << Stats.ErrorsIgnoredNOLINT << " NOLINT";
       Separator = ", ";
     }
-    if (Stats.ErrorsIgnoredCheckFilter)
+    if (Stats.ErrorsIgnoredCheckFilter) {
       llvm::errs() << Separator << Stats.ErrorsIgnoredCheckFilter
                    << " with check filters";
+      Separator = ", ";
+    }
+    if (Stats.ErrorsIgnoredSkippedFile)
+      llvm::errs() << Separator << Stats.ErrorsIgnoredSkippedFile
+                   << " in skipped files";
     llvm::errs() << ").\n";
     if (Stats.ErrorsIgnoredNonUserCode)
       llvm::errs() << "Use -header-filter=.* or leave it as default to display "
@@ -768,6 +787,9 @@ int clangTidyMain(int argc, const char **argv) {
   ClangTidyContext Context(
       std::move(OwningOptionsProvider), AllowEnablingAnalyzerAlphaCheckers,
       EnableModuleHeadersParsing, ExperimentalCustomChecks);
+  // --fix-errors implies --allow-compilation-errors: applying fixes to code
+  // that does not compile requires running the checks on it in the first place.
+  Context.setAllowCompilationErrors(AllowCompilationErrors || FixErrors);
   std::vector<ClangTidyError> Errors =
       runClangTidy(Context, OptionsParser->getCompilations(), PathList, BaseFS,
                    FixNotes, EnableCheckProfile, ProfilePrefix, Quiet);
@@ -799,7 +821,16 @@ int clangTidyMain(int argc, const char **argv) {
 
   if (!Quiet) {
     printStats(Context.getStats());
-    if (DisableFixes && Behaviour != FB_NoFix)
+    const ArrayRef<std::string> SkippedFiles = Context.getSkippedFiles();
+    for (const std::string &SkippedFile : SkippedFiles)
+      llvm::errs() << "File '" << SkippedFile
+                   << "' was skipped due to compiler errors.\n"
+                      "Use -allow-compilation-errors to run checks anyway.\n\n";
+    // If no translation unit was analyzed, no check ever ran, so there were no
+    // fixes to withhold in the first place and the message below would be
+    // misleading. Check translation units rather than files: a file can be
+    // compiled by several commands, and only some of them may fail.
+    if (DisableFixes && Behaviour != FB_NoFix && Context.hasAnalyzedFiles())
       llvm::errs()
           << "Found compiler errors, but -fix-errors was not specified.\n"
              "Fixes have NOT been applied.\n\n";

@@ -63,6 +63,19 @@ infrastructure are described first, followed by tool-specific sections.
 - The hidden `-dataflow-log` option has been replaced by the `CLANG_DATAFLOW_LOG` environment variable.
   `CLANG_DATAFLOW_LOG=-` writes a textual dataflow log to stderr, and `CLANG_DATAFLOW_LOG=<dir>` writes HTML logs under `<dir>`.
 
+- {program}`clang-tidy` no longer runs checks on a translation unit that has
+  compiler errors (`clang-diagnostic-error`). Such a translation unit can have
+  an incomplete AST, which makes checks report false positives or crash. Only
+  the compiler diagnostics are reported now, along with a message naming the
+  skipped file; the exit code is unchanged, as compiler errors already made
+  {program}`clang-tidy` fail. Warnings upgraded to errors, by `-Werror` or by
+  default, do not cause a translation unit to be skipped. Pass the new
+  `--allow-compilation-errors` option (implied by `--fix-errors`, and also
+  available in {program}`run-clang-tidy.py` and {program}`clang-tidy-diff.py`)
+  to restore the previous behavior.
+  {program}`clangd` is not affected and keeps reporting {program}`clang-tidy`
+  diagnostics for files that do not compile.
+
 ### Improvements to clangd
 
 #### Inlay hints
