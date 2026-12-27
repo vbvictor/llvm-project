@@ -186,122 +186,189 @@ def merge_replacement_files(tmpdir: str, mergefile: str) -> None:
         open(mergefile, "w").close()
 
 
-def aggregate_profiles(profile_dir: str) -> Dict[str, float]:
+# The phases of processing a translation unit that clang-tidy reports with
+# -store-check-profile, in order, with their descriptions.
+PROFILE_PHASES: List[Tuple[str, str]] = [
+    ("compiler-setup", "Compiler setup: driver and compiler instance"),
+    ("check-setup", "Creating checks, registering matchers and callbacks"),
+    ("parsing", "Parsing and semantic analysis (1)"),
+    ("matching-checks", "AST matching: in checks (2)"),
+    ("matching-parent-map", "AST matching: building the parent map (3)"),
+    ("matching-traversal", "AST matching: AST traversal and dispatch"),
+    ("static-analyzer", "Clang Static Analyzer"),
+    ("teardown", "Freeing the AST and the compiler instance"),
+]
+
+PROFILE_FOOTNOTES = """\
+  (1) Includes the time spent in preprocessor callbacks of checks.
+  (2) The time of each check is listed below.
+  (3) Needed by hasParent(), hasAncestor() and ASTContext::getParents().
+"""
+
+# User, system and wall clock time.
+Time = Dict[str, float]
+
+
+def new_time() -> Time:
+    return {"user": 0.0, "sys": 0.0, "wall": 0.0}
+
+
+def add_time(total: Time, other: Dict[str, float]) -> None:
+    for kind in total:
+        total[kind] += other.get(kind, 0.0)
+
+
+@dataclass
+class AggregatedProfile:
+    """Timing data of all translation units added together"""
+
+    # Time spent in each check.
+    checks: Dict[str, Time]
+    # Time spent in each phase, see PROFILE_PHASES. Empty if the profiles
+    # didn't report phases.
+    phases: Dict[str, Time]
+    translation_units: int
+
+
+def aggregate_profiles(profile_dir: str) -> AggregatedProfile:
     """Aggregate timing data from multiple profile JSON files"""
-    aggregated: Dict[str, float] = {}
+    aggregated = AggregatedProfile(checks={}, phases={}, translation_units=0)
 
     for profile_file in glob.iglob(os.path.join(profile_dir, "*.json")):
         try:
             with open(profile_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                profile_data: Dict[str, float] = data.get("profile", {})
-
-                for key, value in profile_data.items():
-                    if key.startswith("time.clang-tidy."):
-                        if key in aggregated:
-                            aggregated[key] += value
-                        else:
-                            aggregated[key] = value
-        except (json.JSONDecodeError, KeyError, IOError) as e:
+        except (json.JSONDecodeError, IOError) as e:
             print(f"Error: invalid json file {profile_file}: {e}", file=sys.stderr)
             continue
+        aggregated.translation_units += 1
+
+        profile_data: Dict[str, float] = data.get("profile", {})
+        for key, value in profile_data.items():
+            # E.g. "time.clang-tidy.readability-function-size.wall".
+            parts = key.split(".")
+            if len(parts) < 4 or parts[0] != "time" or parts[1] != "clang-tidy":
+                continue
+            # Everything between "clang-tidy" and the timing type.
+            check = ".".join(parts[2:-1])
+            kind = parts[-1]
+            check_time = aggregated.checks.setdefault(check, new_time())
+            if kind in check_time:
+                check_time[kind] += value
+
+        phases_data: Dict[str, Dict[str, float]] = data.get("phases", {})
+        for phase, phase_time in phases_data.items():
+            add_time(aggregated.phases.setdefault(phase, new_time()), phase_time)
 
     return aggregated
 
 
-def print_profile_data(aggregated_data: Dict[str, float]) -> None:
-    """Print aggregated checks profile data in the same format as clang-tidy"""
-    if not aggregated_data:
-        return
+def print_stderr(*args: Any, **kwargs: Any) -> None:
+    print(*args, file=sys.stderr, **kwargs)
 
-    # Extract checker names and their timing data
-    checkers: Dict[str, Dict[str, float]] = {}
-    for key, value in aggregated_data.items():
-        parts = key.split(".")
-        if len(parts) >= 4 and parts[0] == "time" and parts[1] == "clang-tidy":
-            checker_name = ".".join(
-                parts[2:-1]
-            )  # Everything between "clang-tidy" and the timing type
-            timing_type = parts[-1]  # wall, user, or sys
 
-            if checker_name not in checkers:
-                checkers[checker_name] = {"wall": 0.0, "user": 0.0, "sys": 0.0}
-
-            checkers[checker_name][timing_type] = value
-
-    if not checkers:
-        return
-
-    total_user = sum(data["user"] for data in checkers.values())
-    total_sys = sum(data["sys"] for data in checkers.values())
-    total_wall = sum(data["wall"] for data in checkers.values())
-
-    sorted_checkers: List[Tuple[str, Dict[str, float]]] = sorted(
-        checkers.items(), key=lambda x: x[1]["user"] + x[1]["sys"], reverse=True
-    )
-
-    def print_stderr(*args: Any, **kwargs: Any) -> None:
-        print(*args, file=sys.stderr, **kwargs)
-
+def print_title(title: str) -> None:
     print_stderr(
         "===-------------------------------------------------------------------------==="
     )
-    print_stderr("                          clang-tidy checks profiling")
+    print_stderr(" " * ((80 - len(title)) // 2) + title)
     print_stderr(
         "===-------------------------------------------------------------------------==="
     )
-    print_stderr(
-        f"  Total Execution Time: {total_user + total_sys:.4f} seconds ({total_wall:.4f} wall clock)\n"
+
+
+def format_time(what: str, t: Time) -> str:
+    return f"  {what}: {t['user'] + t['sys']:.4f} seconds ({t['wall']:.4f} wall clock)"
+
+
+def print_time_table(
+    name_header: str, rows: List[Tuple[str, Time]], base: Time
+) -> None:
+    """Print rows of times with percentages of base, like clang-tidy"""
+    headers = (
+        "---User Time---",
+        "--System Time--",
+        "--User+System--",
+        "---Wall Time---",
     )
 
-    # Calculate field widths based on the Total line which has the largest values
-    total_combined = total_user + total_sys
-    user_width = len(f"{total_user:.4f}")
-    sys_width = len(f"{total_sys:.4f}")
-    combined_width = len(f"{total_combined:.4f}")
-    wall_width = len(f"{total_wall:.4f}")
+    def values(t: Time) -> List[float]:
+        # Times that are computed as differences can be slightly negative due
+        # to rounding errors.
+        user, sys, wall = (max(t[kind], 0.0) for kind in ("user", "sys", "wall"))
+        return [user, sys, user + sys, wall]
 
-    # Header with proper alignment
+    # The widths of the columns, which fit the largest value.
+    widths = [
+        max(len(f"{value:.4f}") for value in column)
+        for column in zip(*(values(t) for _, t in rows + [("", base)]))
+    ]
     additional_width = 9  # for " (100.0%)"
-    user_header = "---User Time---".center(user_width + additional_width)
-    sys_header = "--System Time--".center(sys_width + additional_width)
-    combined_header = "--User+System--".center(combined_width + additional_width)
-    wall_header = "---Wall Time---".center(wall_width + additional_width)
-
     print_stderr(
-        f"   {user_header}   {sys_header}   {combined_header}   {wall_header}  --- Name ---"
-    )
-
-    for checker_name, data in sorted_checkers:
-        user_time = data["user"]
-        sys_time = data["sys"]
-        wall_time = data["wall"]
-        combined_time = user_time + sys_time
-
-        user_percent = (user_time / total_user * 100) if total_user > 0 else 0
-        sys_percent = (sys_time / total_sys * 100) if total_sys > 0 else 0
-        combined_percent = (
-            (combined_time / total_combined * 100) if total_combined > 0 else 0
+        "   "
+        + "   ".join(
+            header.center(width + additional_width)
+            for header, width in zip(headers, widths)
         )
-        wall_percent = (wall_time / total_wall * 100) if total_wall > 0 else 0
+        + f"  --- {name_header} ---"
+    )
+    for name, row_time in rows:
+        columns = []
+        for value, total, width in zip(values(row_time), values(base), widths):
+            percent = value / total * 100 if total > 0 else 0
+            columns.append(f"{value:{width}.4f} ({percent:5.1f}%)")
+        print_stderr("   " + "   ".join(columns) + f"  {name}")
 
-        user_str = f"{user_time:{user_width}.4f} ({user_percent:5.1f}%)"
-        sys_str = f"{sys_time:{sys_width}.4f} ({sys_percent:5.1f}%)"
-        combined_str = f"{combined_time:{combined_width}.4f} ({combined_percent:5.1f}%)"
-        wall_str = f"{wall_time:{wall_width}.4f} ({wall_percent:5.1f}%)"
 
+def print_profile_data(
+    aggregated: AggregatedProfile, elapsed: float, jobs: int
+) -> None:
+    """Print where the time of all clang-tidy runs went, in the same format
+    as clang-tidy"""
+    files_total = new_time()
+    for phase, _ in PROFILE_PHASES:
+        add_time(files_total, aggregated.phases.get(phase, {}))
+    has_phases = files_total["wall"] > 0
+
+    if has_phases:
+        print_title("clang-tidy run time breakdown")
+        print_stderr(format_time("Total Execution Time", files_total))
+        plural = "s" if jobs != 1 else ""
         print_stderr(
-            f"   {user_str}   {sys_str}   {combined_str}   {wall_str}  {checker_name}"
+            f"  Translation units: {aggregated.translation_units}, processed in "
+            f"{elapsed:.4f} seconds by {jobs} parallel job{plural}\n"
         )
+        rows = [
+            (description, aggregated.phases.get(phase, new_time()))
+            for phase, description in PROFILE_PHASES
+            # The static analyzer only takes time if it ran.
+            if phase != "static-analyzer"
+            or aggregated.phases.get(phase, new_time())["wall"] > 0
+        ]
+        print_time_table("Phase", rows + [("Total", files_total)], files_total)
+        print_stderr("\n" + PROFILE_FOOTNOTES)
 
-    user_total_str = f"{total_user:{user_width}.4f} (100.0%)"
-    sys_total_str = f"{total_sys:{sys_width}.4f} (100.0%)"
-    combined_total_str = f"{total_combined:{combined_width}.4f} (100.0%)"
-    wall_total_str = f"{total_wall:{wall_width}.4f} (100.0%)"
+    checks_total = new_time()
+    for check_time in aggregated.checks.values():
+        add_time(checks_total, check_time)
+    print_title("clang-tidy checks profiling")
+    if has_phases:
+        print_stderr(format_time("Time spent on the files", files_total))
+        percent = checks_total["wall"] / files_total["wall"] * 100
+        print_stderr(
+            format_time("Time spent in checks", checks_total) + f", {percent:.1f}%\n"
+        )
+    else:
+        print_stderr(format_time("Time spent in checks", checks_total) + "\n")
 
-    print_stderr(
-        f"   {user_total_str}   {sys_total_str}   {combined_total_str}   {wall_total_str}  Total"
+    sorted_checks: List[Tuple[str, Time]] = sorted(
+        aggregated.checks.items(),
+        key=lambda x: x[1]["user"] + x[1]["sys"],
+        reverse=True,
     )
+    # Percentages are of the time spent on the files, if it is known.
+    base = files_total if has_phases else checks_total
+    print_time_table("Name", sorted_checks + [("All checks", checks_total)], base)
 
 
 def find_binary(arg: str, name: str, build_path: str) -> str:
@@ -706,6 +773,7 @@ async def main() -> None:
         )
 
     returncode = 0
+    start_time = time.monotonic()
     semaphore = asyncio.Semaphore(max_task)
     tasks = [
         asyncio.create_task(
@@ -751,11 +819,12 @@ async def main() -> None:
         return
 
     if args.enable_check_profile and profile_dir:
+        elapsed = time.monotonic() - start_time
         # Ensure all clang-tidy stdout is flushed before printing profiling
         sys.stdout.flush()
-        aggregated_data = aggregate_profiles(profile_dir)
-        if aggregated_data:
-            print_profile_data(aggregated_data)
+        aggregated = aggregate_profiles(profile_dir)
+        if aggregated.translation_units:
+            print_profile_data(aggregated, elapsed, min(max_task, len(files)))
         else:
             print("No profiling data found.")
 

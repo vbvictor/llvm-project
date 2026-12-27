@@ -187,6 +187,15 @@ public:
   void setEnableProfiling(bool Profile);
   bool getEnableProfiling() const { return Profile; }
 
+  /// Profiles of the translation units processed so far, if profiling is
+  /// enabled.
+  void addTranslationUnitProfile(ClangTidyProfiling Profile) {
+    TranslationUnitProfiles.push_back(std::move(Profile));
+  }
+  llvm::ArrayRef<ClangTidyProfiling> getTranslationUnitProfiles() const {
+    return TranslationUnitProfiles;
+  }
+
   /// Control storage of profile date.
   void setProfileStoragePrefix(StringRef ProfilePrefix);
   std::optional<ClangTidyProfiling::StorageParams>
@@ -262,6 +271,7 @@ private:
   llvm::DenseMap<unsigned, std::string> CheckNamesByDiagnosticID;
 
   bool Profile = false;
+  std::vector<ClangTidyProfiling> TranslationUnitProfiles;
   std::string ProfilePrefix;
 
   bool AllowEnablingAnalyzerAlphaCheckers;

@@ -17,6 +17,7 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/TemplateBase.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Support/Timer.h"
 
 using namespace clang;
 
@@ -476,10 +477,21 @@ ParentMapContext::ParentMap::ParentMap(ASTContext &Ctx) {
   ASTVisitor(*this).TraverseAST(Ctx);
 }
 
+template <typename BuildFn> void ParentMapContext::timeBuild(BuildFn Build) {
+  if (!BuildTimeRecord) {
+    Build();
+    return;
+  }
+  const llvm::TimeRecord Start = llvm::TimeRecord::getCurrentTime(true);
+  Build();
+  *BuildTimeRecord += llvm::TimeRecord::getCurrentTime(false);
+  *BuildTimeRecord -= Start;
+}
+
 DynTypedNodeList ParentMapContext::getParents(const DynTypedNode &Node) {
   if (!Parents)
     // We build the parent map for the traversal scope (usually whole TU), as
     // hasAncestor can escape any subtree.
-    Parents = std::make_unique<ParentMap>(ASTCtx);
+    timeBuild([&] { Parents = std::make_unique<ParentMap>(ASTCtx); });
   return Parents->getParents(getTraversalKind(), Node);
 }

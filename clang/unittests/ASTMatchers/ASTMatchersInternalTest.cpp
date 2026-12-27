@@ -216,6 +216,38 @@ TEST(MatchFinder, CheckProfiling) {
   EXPECT_EQ("MyID", Records.begin()->getKey());
 }
 
+TEST(MatchFinder, CheckProfilingParentMapTime) {
+  struct NamedCallback : public MatchFinder::MatchCallback {
+    void run(const MatchFinder::MatchResult &Result) override {}
+    StringRef getID() const override { return "MyID"; }
+  } Callback;
+
+  const auto Run = [&](const DeclarationMatcher &Matcher,
+                       llvm::TimeRecord &ParentMapTime) {
+    MatchFinder::MatchFinderOptions Options;
+    llvm::StringMap<llvm::TimeRecord> Records;
+    Options.CheckProfiling.emplace(Records);
+    Options.CheckProfiling->ParentMapTime = &ParentMapTime;
+    MatchFinder Finder(std::move(Options));
+    Finder.addMatcher(Matcher, &Callback);
+    std::unique_ptr<FrontendActionFactory> Factory(
+        newFrontendActionFactory(&Finder));
+    ASSERT_TRUE(
+        tooling::runToolOnCode(Factory->create(), "void f() { int x; }"));
+    EXPECT_EQ(1u, Records.size());
+    EXPECT_EQ("MyID", Records.begin()->getKey());
+  };
+
+  // Matchers that don't need the parent map don't build it.
+  llvm::TimeRecord NoParentMapTime;
+  Run(varDecl(), NoParentMapTime);
+  EXPECT_EQ(0.0, NoParentMapTime.getWallTime());
+
+  llvm::TimeRecord ParentMapTime;
+  Run(varDecl(hasAncestor(functionDecl())), ParentMapTime);
+  EXPECT_GT(ParentMapTime.getWallTime(), 0.0);
+}
+
 class VerifyStartOfTranslationUnit : public MatchFinder::MatchCallback {
 public:
   VerifyStartOfTranslationUnit() : Called(false) {}

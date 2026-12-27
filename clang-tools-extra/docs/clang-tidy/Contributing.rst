@@ -804,26 +804,90 @@ flags.
 On checks profiling
 -------------------
 
-:program:`clang-tidy` can collect per-check profiling info, and output it
-for each processed source file (translation unit).
+:program:`clang-tidy` can measure where the time of a run goes, and how much
+of it each check takes.
 
 To enable profiling info collection, use the ``-enable-check-profile``
-argument. The timings will be output to ``stderr`` as a table.
+argument. At the end of the run, two kinds of tables are printed to
+``stderr``:
+
+* The run time breakdown: the time of the whole run, split into its phases,
+  from reading the command line to printing the diagnostics. The time of the
+  phases of all translation units is added up. Usually, most of the time is
+  spent in parsing and semantic analysis, as when compiling the file, and
+  checks can only make the rest faster.
+
+* One table per translation unit with the time spent in each check, as a
+  percentage of the time spent on the file. Only the time spent in AST
+  matchers and their callbacks is listed here. The time spent in
+  preprocessor callbacks is part of the parsing time.
+
 Example output:
 
 .. code-block:: console
 
-  $ clang-tidy -enable-check-profile -checks=-*,readability-function-size source.cpp
+  $ clang-tidy -enable-check-profile -checks=-*,readability-function-size,misc-unused-using-decls,bugprone-use-after-move source.cpp
+  ===-------------------------------------------------------------------------===
+                           clang-tidy run time breakdown
+  ===-------------------------------------------------------------------------===
+    Total Execution Time: 0.5139 seconds (0.5140 wall clock)
+    Translation units: 1
+
+     ---User Time---   --System Time--   --User+System--   ---Wall Time---  --- Phase ---
+     0.0124 (  2.6%)   0.0070 ( 16.7%)   0.0194 (  3.8%)   0.0194 (  3.8%)  Startup: command line, configuration files
+     0.0004 (  0.1%)   0.0000 (  0.0%)   0.0004 (  0.1%)   0.0004 (  0.1%)  Compiler setup: driver and compiler instance
+     0.0003 (  0.1%)   0.0001 (  0.3%)   0.0004 (  0.1%)   0.0004 (  0.1%)  Creating checks, registering matchers and callbacks
+     0.4445 ( 94.2%)   0.0218 ( 52.0%)   0.4663 ( 90.7%)   0.4664 ( 90.7%)  Parsing and semantic analysis (1)
+     0.0072 (  1.5%)   0.0083 ( 19.8%)   0.0156 (  3.0%)   0.0155 (  3.0%)  AST matching: in checks (2)
+     0.0014 (  0.3%)   0.0000 (  0.1%)   0.0014 (  0.3%)   0.0014 (  0.3%)  AST matching: building the parent map (3)
+     0.0019 (  0.4%)   0.0022 (  5.3%)   0.0041 (  0.8%)   0.0042 (  0.8%)  AST matching: AST traversal and dispatch
+     0.0029 (  0.6%)   0.0025 (  5.9%)   0.0054 (  1.1%)   0.0054 (  1.1%)  Freeing the AST and the compiler instance
+     0.0009 (  0.2%)   0.0000 (  0.0%)   0.0009 (  0.2%)   0.0009 (  0.2%)  Other
+     0.0000 (  0.0%)   0.0000 (  0.0%)   0.0000 (  0.0%)   0.0000 (  0.0%)  Printing diagnostics, applying fixes
+     0.4719 (100.0%)   0.0420 (100.0%)   0.5139 (100.0%)   0.5140 (100.0%)  Total
+
+    (1) Includes the time spent in preprocessor callbacks of checks.
+    (2) The time of each check is listed below.
+    (3) Needed by hasParent(), hasAncestor() and ASTContext::getParents().
+
   ===-------------------------------------------------------------------------===
                             clang-tidy checks profiling
   ===-------------------------------------------------------------------------===
-    Total Execution Time: 1.0282 seconds (1.0258 wall clock)
+    File: /path/to/source.cpp
+    Time spent on the file: 0.4936 seconds (0.4937 wall clock)
+    Time spent in checks: 0.0156 seconds (0.0155 wall clock), 3.1%
 
      ---User Time---   --System Time--   --User+System--   ---Wall Time---  --- Name ---
-     0.9136 (100.0%)   0.1146 (100.0%)   1.0282 (100.0%)   1.0258 (100.0%)  readability-function-size
-     0.9136 (100.0%)   0.1146 (100.0%)   1.0282 (100.0%)   1.0258 (100.0%)  Total
+     0.0060 (  1.3%)   0.0069 ( 19.7%)   0.0129 (  2.6%)   0.0129 (  2.6%)  bugprone-use-after-move
+     0.0009 (  0.2%)   0.0011 (  3.0%)   0.0020 (  0.4%)   0.0020 (  0.4%)  misc-unused-using-decls
+     0.0003 (  0.1%)   0.0003 (  1.0%)   0.0007 (  0.1%)   0.0007 (  0.1%)  readability-function-size
+     0.0072 (  1.6%)   0.0083 ( 23.7%)   0.0156 (  3.2%)   0.0155 (  3.1%)  All checks
 
-It can also store that data as JSON files for further processing.
+The phases are:
+
+* *Startup*: parsing the command line and reading the configuration files.
+* *Compiler setup*: running the compiler driver for the compile command of the
+  file and creating the compiler instance.
+* *Creating checks*: creating the enabled checks and registering their AST
+  matchers and preprocessor callbacks.
+* *Parsing and semantic analysis*: what the compiler does with the file before
+  generating code, including the preprocessor callbacks of checks.
+* *AST matching*: running the AST matchers of the checks over the AST. This is
+  split into the time spent in the matchers and callbacks of checks, the time
+  spent building the parent map, which is built on demand, the first time a
+  check needs the parents of a node, and the time spent traversing the AST and
+  dispatching the nodes to the matchers.
+* *Clang Static Analyzer*: only listed if a ``clang-analyzer-*`` check is
+  enabled.
+* *Freeing the AST and the compiler instance*.
+* *Other*: the time between the phases of translation units, e.g. looking up
+  the compile commands.
+* *Printing diagnostics, applying fixes*: what happens after all translation
+  units are processed.
+
+It can also store the profile of each translation unit as JSON files for
+further processing. :program:`run-clang-tidy` uses this to print the same
+tables, added up over all files, with ``-enable-check-profile``.
 Example output:
 
 .. code-block:: console
@@ -834,14 +898,38 @@ Example output:
   20180516161318717446360-source.cpp.json
   $ cat 20180516161318717446360-source.cpp.json
   {
-  "file": "/path/to/source.cpp",
-  "timestamp": "2018-05-16 16:13:18.717446360",
-  "profile": {
-    "time.clang-tidy.readability-function-size.wall": 1.0421266555786133e+00,
-    "time.clang-tidy.readability-function-size.user": 9.2088400000005421e-01,
-    "time.clang-tidy.readability-function-size.sys": 1.2418899999999974e-01
+    "file": "/path/to/source.cpp",
+    "timestamp": "2018-05-16 16:13:18.717446360",
+    "profile": {
+      "time.clang-tidy.readability-function-size.wall": 5.8341026306152344e-04,
+      "time.clang-tidy.readability-function-size.user": 5.8499999999961361e-04,
+      "time.clang-tidy.readability-function-size.sys": 2.0000000000020002e-06
+    },
+    "phases": {
+      "compiler-setup": {
+        "wall": 0.00040507316589355469,
+        "user": 0.0003730000000000018,
+        "sys": 3.0999999999999778e-05
+      },
+      ...
+      "teardown": {
+        "wall": 0.0058610439300537109,
+        "user": 0.0028650000000000064,
+        "sys": 0.0029949999999999977
+      },
+      "total": {
+        "wall": 0.47955560684204102,
+        "user": 0.46161299999999994,
+        "sys": 0.017760999999999999
+      }
+    }
   }
-  }
+
+The ``phases`` are those of the run time breakdown that belong to the
+translation unit: ``compiler-setup``, ``check-setup``, ``parsing``,
+``matching-checks``, ``matching-parent-map``, ``matching-traversal``,
+``static-analyzer`` and ``teardown``. ``total`` is the time spent on the
+translation unit.
 
 There is only one argument that controls profile storage:
 

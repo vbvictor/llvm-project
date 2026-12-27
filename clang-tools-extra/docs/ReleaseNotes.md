@@ -153,6 +153,13 @@ infrastructure are described first, followed by tool-specific sections.
 - Added a new {program}`clang-tidy` command line option `-sarif-export=<file>`
   in which clang-tidy diagnostics are exported in the [SARIF](https://sarifweb.azurewebsites.net/)
   format.
+
+- Improved the profile that {program}`clang-tidy` and
+  {program}`run-clang-tidy.py` print with `-enable-check-profile`. It now
+  starts with a breakdown of the time of the whole run into its phases, e.g.
+  parsing, AST matching in checks and building the parent map, and prints the
+  time of each check as a percentage of the time spent on the file. The JSON
+  files written with `-store-check-profile` contain the phases too.
   
 #### New checks
 

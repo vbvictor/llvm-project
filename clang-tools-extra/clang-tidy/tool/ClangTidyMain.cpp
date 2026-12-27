@@ -27,6 +27,7 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/TargetSelect.h"
+#include "llvm/Support/Timer.h"
 #include "llvm/Support/WithColor.h"
 #include "llvm/TargetParser/Host.h"
 #include <optional>
@@ -271,8 +272,9 @@ configuration of all checks.
                                 cl::init(false), cl::cat(ClangTidyCategory));
 
 static cl::opt<bool> EnableCheckProfile("enable-check-profile", desc(R"(
-Enable per-check timing profiles, and print a
-report to stderr.
+Enable timing profiles, and print a report to
+stderr at the end of the run: where the time of
+the run went, and the time spent in each check.
 )"),
                                         cl::init(false),
                                         cl::cat(ClangTidyCategory));
@@ -614,6 +616,8 @@ static llvm::IntrusiveRefCntPtr<vfs::OverlayFileSystem> createBaseFS() {
 }
 
 int clangTidyMain(int argc, const char **argv) {
+  // For -enable-check-profile.
+  const llvm::TimeRecord StartTime = llvm::TimeRecord::getCurrentTime();
   const llvm::InitLLVM X(argc, argv);
   SmallVector<const char *> Args{argv, argv + argc};
 
@@ -768,9 +772,11 @@ int clangTidyMain(int argc, const char **argv) {
   ClangTidyContext Context(
       std::move(OwningOptionsProvider), AllowEnablingAnalyzerAlphaCheckers,
       EnableModuleHeadersParsing, ExperimentalCustomChecks);
+  const llvm::TimeRecord RunStartTime = llvm::TimeRecord::getCurrentTime();
   std::vector<ClangTidyError> Errors =
       runClangTidy(Context, OptionsParser->getCompilations(), PathList, BaseFS,
                    FixNotes, EnableCheckProfile, ProfilePrefix, Quiet);
+  const llvm::TimeRecord RunEndTime = llvm::TimeRecord::getCurrentTime();
   const bool FoundErrors = llvm::any_of(Errors, [](const ClangTidyError &E) {
     return E.DiagLevel == ClangTidyError::Error;
   });
@@ -803,6 +809,20 @@ int clangTidyMain(int argc, const char **argv) {
       llvm::errs()
           << "Found compiler errors, but -fix-errors was not specified.\n"
              "Fixes have NOT been applied.\n\n";
+  }
+
+  // With -store-check-profile, the profiles are stored instead, e.g. for
+  // run-clang-tidy to print the profile of all of its runs.
+  if (EnableCheckProfile && StoreCheckProfile.empty()) {
+    const auto Elapsed = [](llvm::TimeRecord End,
+                            const llvm::TimeRecord &Start) {
+      End -= Start;
+      return End;
+    };
+    ClangTidyProfiling::printRunReport(
+        llvm::errs(), Context.getTranslationUnitProfiles(),
+        Elapsed(RunStartTime, StartTime), Elapsed(RunEndTime, RunStartTime),
+        Elapsed(llvm::TimeRecord::getCurrentTime(), RunEndTime));
   }
 
   if (WErrorCount) {

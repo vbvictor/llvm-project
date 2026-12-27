@@ -166,8 +166,9 @@ An overview of all the command-line options:
                                        printed.
                                        Use along with -checks=* to include
                                        configuration of all checks.
-    --enable-check-profile           - Enable per-check timing profiles, and print a
-                                       report to stderr.
+    --enable-check-profile           - Enable timing profiles, and print a report to
+                                       stderr at the end of the run: where the time of
+                                       the run went, and the time spent in each check.
     --enable-module-headers-parsing  - Enables preprocessor-level module header parsing
                                        for C++20 and above, empowering specific checks
                                        to detect macro definitions within modules. This

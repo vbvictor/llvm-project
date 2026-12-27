@@ -428,12 +428,18 @@ public:
   ~MatchASTVisitor() override {
     if (Options.CheckProfiling) {
       Options.CheckProfiling->Records = std::move(TimeByBucket);
+      if (llvm::TimeRecord *ParentMapTime =
+              Options.CheckProfiling->ParentMapTime) {
+        *ParentMapTime += ParentMapBuildTime;
+        if (ActiveASTContext)
+          ActiveASTContext->getParentMapContext().setBuildTimeRecord(nullptr);
+      }
     }
   }
 
   void onStartOfTranslationUnit() {
     const bool EnableCheckProfiling = Options.CheckProfiling.has_value();
-    TimeBucketRegion Timer;
+    TimeBucketRegion Timer(*this);
     for (MatchCallback *MC : Matchers->AllCallbacks) {
       if (EnableCheckProfiling)
         Timer.setBucket(&TimeByBucket[MC->getID()]);
@@ -443,7 +449,7 @@ public:
 
   void onEndOfTranslationUnit() {
     const bool EnableCheckProfiling = Options.CheckProfiling.has_value();
-    TimeBucketRegion Timer;
+    TimeBucketRegion Timer(*this);
     for (MatchCallback *MC : Matchers->AllCallbacks) {
       if (EnableCheckProfiling)
         Timer.setBucket(&TimeByBucket[MC->getID()]);
@@ -453,6 +459,9 @@ public:
 
   void set_active_ast_context(ASTContext *NewActiveASTContext) {
     ActiveASTContext = NewActiveASTContext;
+    if (Options.CheckProfiling && Options.CheckProfiling->ParentMapTime)
+      ActiveASTContext->getParentMapContext().setBuildTimeRecord(
+          &ParentMapBuildTime);
   }
 
   // The following Visit*() and Traverse*() functions "override"
@@ -992,7 +1001,7 @@ private:
 
   class TimeBucketRegion {
   public:
-    TimeBucketRegion() = default;
+    TimeBucketRegion(MatchASTVisitor &Visitor) : Visitor(Visitor) {}
     ~TimeBucketRegion() { setBucket(nullptr); }
 
     /// Start timing for \p NewBucket.
@@ -1006,8 +1015,17 @@ private:
     void setBucket(llvm::TimeRecord *NewBucket) {
       if (Bucket != NewBucket) {
         auto Now = llvm::TimeRecord::getCurrentTime(true);
-        if (Bucket)
+        if (Bucket) {
           *Bucket += Now;
+          // If the parent map was built while timing this bucket, it is
+          // reported separately, so don't charge it to this bucket.
+          if (Visitor.ParentMapBuildTime.getWallTime() !=
+              Visitor.ParentMapBuildTimeCharged.getWallTime()) {
+            *Bucket -= Visitor.ParentMapBuildTime;
+            *Bucket += Visitor.ParentMapBuildTimeCharged;
+            Visitor.ParentMapBuildTimeCharged = Visitor.ParentMapBuildTime;
+          }
+        }
         if (NewBucket)
           *NewBucket -= Now;
         Bucket = NewBucket;
@@ -1015,6 +1033,7 @@ private:
     }
 
   private:
+    MatchASTVisitor &Visitor;
     llvm::TimeRecord *Bucket = nullptr;
   };
 
@@ -1024,7 +1043,7 @@ private:
   template <typename T, typename MC>
   void matchWithoutFilter(const T &Node, const MC &Matchers) {
     const bool EnableCheckProfiling = Options.CheckProfiling.has_value();
-    TimeBucketRegion Timer;
+    TimeBucketRegion Timer(*this);
     for (const auto &MP : Matchers) {
       if (EnableCheckProfiling)
         Timer.setBucket(&TimeByBucket[MP.second->getID()]);
@@ -1047,7 +1066,7 @@ private:
       return;
 
     const bool EnableCheckProfiling = Options.CheckProfiling.has_value();
-    TimeBucketRegion Timer;
+    TimeBucketRegion Timer(*this);
     auto &Matchers = this->Matchers->DeclOrStmt;
     // traverseIgnored() only ever replaces expressions.
     const bool IsExpr = DynNode.get<Expr>() != nullptr;
@@ -1386,6 +1405,11 @@ private:
   ///
   /// Used to get the appropriate bucket for each matcher.
   llvm::StringMap<llvm::TimeRecord> TimeByBucket;
+
+  /// Time spent building the parent map, if it is profiled separately, and
+  /// the part of it already taken out of the buckets.
+  llvm::TimeRecord ParentMapBuildTime;
+  llvm::TimeRecord ParentMapBuildTimeCharged;
 
   const MatchFinder::MatchersByType *Matchers;
 

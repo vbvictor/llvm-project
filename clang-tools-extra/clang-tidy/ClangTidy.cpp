@@ -38,6 +38,7 @@
 #include "clang/Tooling/DiagnosticsYaml.h" // IWYU pragma: keep
 #include "clang/Tooling/Refactoring.h"
 #include "clang/Tooling/Tooling.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -459,17 +460,41 @@ private:
 class ClangTidyASTConsumer : public MultiplexConsumer {
 public:
   ClangTidyASTConsumer(std::vector<std::unique_ptr<ASTConsumer>> Consumers,
-                       std::unique_ptr<ClangTidyProfiling> Profiling,
+                       std::vector<ClangTidyProfiling::Phase> ConsumerPhases,
+                       ClangTidyProfiling *Profiling,
+                       std::unique_ptr<ClangTidyProfiling> OwnedProfiling,
                        std::unique_ptr<ast_matchers::MatchFinder> Finder,
                        std::vector<std::unique_ptr<ClangTidyCheck>> Checks)
       : MultiplexConsumer(std::move(Consumers)),
-        Profiling(std::move(Profiling)), Finder(std::move(Finder)),
-        Checks(std::move(Checks)) {}
+        ConsumerPhases(std::move(ConsumerPhases)), Profiling(Profiling),
+        OwnedProfiling(std::move(OwnedProfiling)), Finder(std::move(Finder)),
+        Checks(std::move(Checks)) {
+    assert(this->ConsumerPhases.size() == this->Consumers.size());
+  }
+
+  ~ClangTidyASTConsumer() override {
+    if (OwnedProfiling)
+      OwnedProfiling->report();
+  }
+
+  void HandleTranslationUnit(ASTContext &Ctx) override {
+    if (!Profiling) {
+      MultiplexConsumer::HandleTranslationUnit(Ctx);
+      return;
+    }
+    for (const auto &[Consumer, Phase] : llvm::zip(Consumers, ConsumerPhases)) {
+      const auto PreviousPhase = Profiling->startPhase(Phase);
+      Consumer->HandleTranslationUnit(Ctx);
+      Profiling->startPhase(PreviousPhase);
+    }
+  }
 
 private:
+  std::vector<ClangTidyProfiling::Phase> ConsumerPhases;
+  ClangTidyProfiling *Profiling;
   // Destructor order matters! Profiling must be destructed last.
   // Or at least after Finder.
-  std::unique_ptr<ClangTidyProfiling> Profiling;
+  std::unique_ptr<ClangTidyProfiling> OwnedProfiling;
   std::unique_ptr<ast_matchers::MatchFinder> Finder;
   std::vector<std::unique_ptr<ClangTidyCheck>> Checks;
   void anchor() override {}
@@ -543,6 +568,15 @@ static CheckersList getAnalyzerCheckersAndPackages(ClangTidyContext &Context,
 std::unique_ptr<ASTConsumer>
 ClangTidyASTConsumerFactory::createASTConsumer(CompilerInstance &Compiler,
                                                StringRef File) {
+  std::optional<ClangTidyProfiling::Phase> PreviousPhase;
+  if (TUProfiling)
+    PreviousPhase =
+        TUProfiling->startPhase(ClangTidyProfiling::Phase::CheckSetup);
+  const llvm::scope_exit ResumePreviousPhase([&] {
+    if (TUProfiling)
+      TUProfiling->startPhase(PreviousPhase);
+  });
+
   // FIXME: Move this to a separate method, so that CreateASTConsumer doesn't
   // modify Compiler.
   SourceManager *SM = &Compiler.getSourceManager();
@@ -568,11 +602,21 @@ ClangTidyASTConsumerFactory::createASTConsumer(CompilerInstance &Compiler,
   // We should always skip the declarations in modules.
   FinderOptions.SkipDeclsInModules = true;
 
-  std::unique_ptr<ClangTidyProfiling> Profiling;
+  ClangTidyProfiling *Profiling = nullptr;
+  std::unique_ptr<ClangTidyProfiling> OwnedProfiling;
   if (Context.getEnableProfiling()) {
-    Profiling =
-        std::make_unique<ClangTidyProfiling>(Context.getProfileStorageParams());
+    // runClangTidy() profiles the whole translation unit. Other users of this
+    // factory only get the profile of the checks, reported when the consumer
+    // is destroyed.
+    Profiling = TUProfiling;
+    if (!Profiling) {
+      OwnedProfiling = std::make_unique<ClangTidyProfiling>();
+      Profiling = OwnedProfiling.get();
+    }
+    Profiling->setStorage(Context.getProfileStorageParams());
+    Profiling->SourceFilename = File.str();
     FinderOptions.CheckProfiling.emplace(Profiling->Records);
+    FinderOptions.CheckProfiling->ParentMapTime = &Profiling->ParentMapTime;
   }
 
   // Avoid processing system headers, unless the user explicitly requests it
@@ -599,8 +643,11 @@ ClangTidyASTConsumerFactory::createASTConsumer(CompilerInstance &Compiler,
   }
 
   std::vector<std::unique_ptr<ASTConsumer>> Consumers;
-  if (!Checks.empty())
+  std::vector<ClangTidyProfiling::Phase> ConsumerPhases;
+  if (!Checks.empty()) {
     Consumers.push_back(Finder->newASTConsumer());
+    ConsumerPhases.push_back(ClangTidyProfiling::Phase::Matching);
+  }
 
 #if CLANG_TIDY_ENABLE_STATIC_ANALYZER
   AnalyzerOptions &AnalyzerOptions = Compiler.getAnalyzerOpts();
@@ -614,11 +661,12 @@ ClangTidyASTConsumerFactory::createASTConsumer(CompilerInstance &Compiler,
     AnalysisConsumer->AddDiagnosticConsumer(
         std::make_unique<AnalyzerDiagnosticConsumer>(Context));
     Consumers.push_back(std::move(AnalysisConsumer));
+    ConsumerPhases.push_back(ClangTidyProfiling::Phase::StaticAnalyzer);
   }
 #endif // CLANG_TIDY_ENABLE_STATIC_ANALYZER
   return std::make_unique<ClangTidyASTConsumer>(
-      std::move(Consumers), std::move(Profiling), std::move(Finder),
-      std::move(Checks));
+      std::move(Consumers), std::move(ConsumerPhases), Profiling,
+      std::move(OwnedProfiling), std::move(Finder), std::move(Checks));
 }
 
 std::vector<std::string> ClangTidyASTConsumerFactory::getCheckNames() {
@@ -752,9 +800,10 @@ runClangTidy(ClangTidyContext &Context, const CompilationDatabase &Compilations,
     ActionFactory(ClangTidyContext &Context,
                   IntrusiveRefCntPtr<llvm::vfs::OverlayFileSystem> BaseFS,
                   bool Quiet)
-        : ConsumerFactory(Context, std::move(BaseFS)), Quiet(Quiet) {}
+        : Context(Context), ConsumerFactory(Context, std::move(BaseFS)),
+          Quiet(Quiet) {}
     std::unique_ptr<FrontendAction> create() override {
-      return std::make_unique<Action>(&ConsumerFactory);
+      return std::make_unique<Action>(&ConsumerFactory, TUProfiling);
     }
 
     bool runInvocation(std::shared_ptr<CompilerInvocation> Invocation,
@@ -765,25 +814,57 @@ runClangTidy(ClangTidyContext &Context, const CompilationDatabase &Compilations,
       Invocation->getPreprocessorOpts().SetUpStaticAnalyzer = true;
       if (Quiet)
         Invocation->getDiagnosticOpts().ShowCarets = false;
-      return FrontendActionFactory::runInvocation(
+      if (!Context.getEnableProfiling())
+        return FrontendActionFactory::runInvocation(
+            Invocation, Files, PCHContainerOps, DiagConsumer);
+
+      ClangTidyProfiling Profiling;
+      Profiling.startPhase(ClangTidyProfiling::Phase::CompilerSetup);
+      TUProfiling = &Profiling;
+      ConsumerFactory.setProfiling(&Profiling);
+      const bool Result = FrontendActionFactory::runInvocation(
           Invocation, Files, PCHContainerOps, DiagConsumer);
+      Profiling.startPhase(std::nullopt);
+      TUProfiling = nullptr;
+      ConsumerFactory.setProfiling(nullptr);
+
+      // Without a storage location, clangTidyMain() prints all profiles at
+      // the end of the run.
+      if (Profiling.hasStorage())
+        Profiling.report();
+      Context.addTranslationUnitProfile(std::move(Profiling));
+      return Result;
     }
 
   private:
     class Action : public ASTFrontendAction {
     public:
-      Action(ClangTidyASTConsumerFactory *Factory) : Factory(Factory) {}
+      Action(ClangTidyASTConsumerFactory *Factory,
+             ClangTidyProfiling *Profiling)
+          : Factory(Factory), Profiling(Profiling) {}
 
     private:
       ClangTidyASTConsumerFactory *Factory;
+      ClangTidyProfiling *Profiling;
 
       std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &Compiler,
                                                      StringRef File) override {
         return Factory->createASTConsumer(Compiler, File);
       }
+
+      void ExecuteAction() override {
+        if (Profiling)
+          Profiling->startPhase(ClangTidyProfiling::Phase::Parsing);
+        ASTFrontendAction::ExecuteAction();
+        // What remains is freeing the AST and the compiler instance.
+        if (Profiling)
+          Profiling->startPhase(ClangTidyProfiling::Phase::Teardown);
+      }
     };
 
+    ClangTidyContext &Context;
     ClangTidyASTConsumerFactory ConsumerFactory;
+    ClangTidyProfiling *TUProfiling = nullptr;
     bool Quiet;
   };
 

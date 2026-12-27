@@ -30,6 +30,7 @@ class CompilationDatabase;
 namespace tidy {
 
 class ClangTidyCheckFactories;
+class ClangTidyProfiling;
 
 class ClangTidyASTConsumerFactory {
 public:
@@ -47,8 +48,13 @@ public:
   /// Get the union of options from all checks.
   ClangTidyOptions::OptionMap getCheckOptions();
 
+  /// If set, the translation unit whose consumer \c createASTConsumer creates
+  /// next is profiled into \p Profiling.
+  void setProfiling(ClangTidyProfiling *Profiling) { TUProfiling = Profiling; }
+
 private:
   ClangTidyContext &Context;
+  ClangTidyProfiling *TUProfiling = nullptr;
   IntrusiveRefCntPtr<llvm::vfs::OverlayFileSystem> OverlayFS;
   std::unique_ptr<ClangTidyCheckFactories> CheckFactories;
 };

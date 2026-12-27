@@ -17,6 +17,10 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTTypeTraits.h"
 
+namespace llvm {
+class TimeRecord;
+} // namespace llvm
+
 namespace clang {
 class DynTypedNodeList;
 
@@ -57,6 +61,13 @@ public:
   /// Clear parent maps.
   void clear();
 
+  /// If \p Record is not null, the time spent building the parent map is
+  /// added to it. Profilers use this to report the cost of the parent map,
+  /// which is otherwise hidden in whatever first asks for parents.
+  void setBuildTimeRecord(llvm::TimeRecord *Record) {
+    BuildTimeRecord = Record;
+  }
+
   TraversalKind getTraversalKind() const { return Traversal; }
   void setTraversalKind(TraversalKind TK) { Traversal = TK; }
 
@@ -77,6 +88,9 @@ private:
   ASTContext &ASTCtx;
   TraversalKind Traversal = TK_AsIs;
   std::unique_ptr<ParentMap> Parents;
+  llvm::TimeRecord *BuildTimeRecord = nullptr;
+
+  template <typename BuildFn> void timeBuild(BuildFn Build);
 };
 
 class TraversalKindScope {

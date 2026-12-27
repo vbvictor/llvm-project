@@ -133,6 +133,11 @@ public:
 
       /// Per bucket timing information.
       llvm::StringMap<llvm::TimeRecord> &Records;
+
+      /// If set, the time spent building the parent map (which hasParent(),
+      /// hasAncestor() and ASTContext::getParents() need) is added here
+      /// instead of to the bucket of whichever matcher needed it first.
+      llvm::TimeRecord *ParentMapTime = nullptr;
     };
 
     MatchFinderOptions() {}

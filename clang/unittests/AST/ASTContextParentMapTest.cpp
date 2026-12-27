@@ -210,5 +210,26 @@ void F(const Decomposable& d) {
       varDecl(hasName("x"), hasAncestor(decompositionDecl())), Lang_CXX20));
 }
 
+TEST(GetParents, RecordsBuildTime) {
+  auto AST = tooling::buildASTFromCode("void f() { int x = 0; }");
+  ASTContext &Ctx = AST->getASTContext();
+  llvm::TimeRecord BuildTime;
+  Ctx.getParentMapContext().setBuildTimeRecord(&BuildTime);
+  const auto *X =
+      selectFirst<VarDecl>("x", match(varDecl(hasName("x")).bind("x"), Ctx));
+  ASSERT_TRUE(X);
+  // Nothing needed the parent map yet.
+  EXPECT_EQ(BuildTime.getWallTime(), 0.0);
+
+  EXPECT_THAT(Ctx.getParents(*X), testing::SizeIs(1));
+  const double FirstBuildTime = BuildTime.getWallTime();
+  EXPECT_GT(FirstBuildTime, 0.0);
+
+  // The parent map is built only once.
+  EXPECT_THAT(Ctx.getParents(*X), testing::SizeIs(1));
+  EXPECT_EQ(BuildTime.getWallTime(), FirstBuildTime);
+  Ctx.getParentMapContext().setBuildTimeRecord(nullptr);
+}
+
 } // end namespace ast_matchers
 } // end namespace clang
