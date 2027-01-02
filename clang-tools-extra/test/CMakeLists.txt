@@ -25,6 +25,9 @@ set(CLANG_TOOLS_TEST_DEPS
   # For the clang-doc tests that emit bitcode files.
   llvm-bcanalyzer
 
+  # For checking that the docs of the static analyzer checks are up to date.
+  llvm-tblgen
+
   # Individual tools we test.
   clang-apply-replacements
   clang-change-namespace

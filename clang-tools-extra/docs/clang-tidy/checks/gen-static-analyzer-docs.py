@@ -186,6 +186,14 @@ def main():
     for checker in checkers:
         generate_documentation(checker, checker["Documentation"])
         print("Generated documentation for: %s" % (checker["FullPackageName"]))
+
+    # Remove the pages of the checkers that no longer exist or became hidden.
+    docs_dir = os.path.join(__location__, "clang-analyzer")
+    generated_docs = {checker["ShortName"] + ".md" for checker in checkers}
+    for stale_doc in set(os.listdir(docs_dir)) - generated_docs:
+        os.remove(os.path.join(docs_dir, stale_doc))
+        print("Removed stale documentation: %s" % stale_doc)
+
     update_documentation_list(checkers)
 
 

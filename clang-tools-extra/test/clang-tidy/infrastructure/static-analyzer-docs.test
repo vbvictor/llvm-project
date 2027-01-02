@@ -1,0 +1,3 @@
+// Check that the documentation of the Clang Static Analyzer checks is in sync
+// with Checkers.td and clang/docs/analyzer/checkers.md.
+// RUN: %python %S/../../../clang-tidy/tool/check_analyzer_docs.py
